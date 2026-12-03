@@ -174,11 +174,23 @@ class FeederProDevice(LogsMixin, Device):
             if l['type'] == 'EAT':
                 log = l
                 pass
-        return " ".join(
-            str(log[key])
-            for key in ("time", "event", "firstSection", "secondSection")
-            if log.get(key) is not None and log[key] != ""
-        ) or None
+        if log:
+            ret = ""
+            time = log.get('time')
+            if time:
+                ret = time
+            event = log.get('event')
+            if event:
+                ret = ret + " " + event
+            qty = log.get('secondSection')
+            if qty:
+                ret = ret + " " + qty
+            time = log.get('firstSection')
+            if time:
+                ret = ret + " in " + time
+            return ret
+        else:
+            return None
 
     @property
     def status_led_enabled(self) -> bool:
