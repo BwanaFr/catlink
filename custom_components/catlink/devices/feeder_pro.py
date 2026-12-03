@@ -8,7 +8,8 @@ from homeassistant.const import UnitOfMass
 
 from .base import Device
 from .mixins.logs import LogsMixin
-
+from ..const import _LOGGER
+from ..helpers import format_api_error
 
 class FeederProDevice(LogsMixin, Device):
     """Feeder Pro status and recent feeding records."""
@@ -17,6 +18,7 @@ class FeederProDevice(LogsMixin, Device):
         """Initialize device details and logs."""
         await super().async_init()
         await self._async_init_logs()
+        self._portions = 1
 
     async def update_device_detail(self) -> dict:
         """Read details from the Feeder Pro endpoint."""
@@ -47,9 +49,40 @@ class FeederProDevice(LogsMixin, Device):
         self._handle_listeners()
         return self.logs
 
+    async def food_out(self) -> dict:
+        """Food out of the device."""
+        api = "token/device/feederpro/v2/foodOut"
+        pms = {
+            "footOutNum": self.portions,
+            "deviceId": self.id,
+        }
+        rdt = await self.account.request(api, pms, "POST")
+        eno = rdt.get("returnCode", 0)
+        if eno:
+            err_msg = format_api_error(rdt)
+            _LOGGER.error("Food out failed: %s", err_msg)
+            self._set_action_error(err_msg)
+            return False
+        await self.update_device_detail()
+        _LOGGER.info("Food out: %s", [rdt, pms])
+        return rdt
+
+    @property
+    def portions(self) -> int:
+        """Return the number of portions."""
+        return self._portions
+
+    @portions.setter
+    def portions(self, value: int) -> None:
+        """Set the number of portions."""
+        self._portions = int(value)
+        _LOGGER.debug("Feeder %s portions set to %s", self.name, self._portions)
+
     @property
     def state(self) -> str | None:
         """Return the food dispensing status."""
+        if not self.detail.get("foodOutStatus"):
+            return "Ok"
         return self.detail.get("foodOutStatus")
 
     @property
@@ -79,16 +112,33 @@ class FeederProDevice(LogsMixin, Device):
     @property
     def error(self) -> str | None:
         """Return the current device error message."""
-        return (
+        ret =  (
             self.detail.get("currentErrorMessage")
             or self.detail.get("error")
             or self.data.get("currentErrorMessage")
         )
+        if not ret:
+            ret = "No error"
+        return ret
 
     @property
     def last_log(self) -> str | None:
         """Format the latest feeding record without missing-field placeholders."""
         log = self._last_log
+        return " ".join(
+            str(log[key])
+            for key in ("time", "event", "firstSection", "secondSection")
+            if log.get(key) is not None and log[key] != ""
+        ) or None
+
+    @property
+    def last_eat_log(self) -> str | None:
+        """Format the latest feeding record without missing-field placeholders."""
+        log = None
+        for l in self.logs:
+            if l['type'] == 'EAT':
+                log = l
+                pass
         return " ".join(
             str(log[key])
             for key in ("time", "event", "firstSection", "secondSection")
@@ -121,8 +171,13 @@ class FeederProDevice(LogsMixin, Device):
             },
             "error": {"icon": "mdi:alert-circle"},
             "last_log": {
+                "name": "Last log",
                 "icon": "mdi:message",
                 "state_attrs": self.last_log_attrs,
+            },
+            "last_eat_log": {
+                "name": "Last eat log",
+                "icon": "mdi:message",
             },
         }
 
@@ -135,3 +190,26 @@ class FeederProDevice(LogsMixin, Device):
     def hass_select(self) -> dict:
         """Feeder Pro controls are not exposed."""
         return {}
+
+    @property
+    def hass_button(self) -> dict:
+        """Return the device buttons."""
+        return {
+            "feed": {
+                "icon": "mdi:food",
+                "async_press": self.food_out,
+            }
+        }
+
+    @property
+    def hass_number(self) -> dict:
+        """Return the device numbers."""
+        return {
+            "portions": {
+                "name": "Portions",
+                "icon": "mdi:counter",
+                "min": 1,
+                "max": 10,
+                "step": 1,
+            }
+        }
