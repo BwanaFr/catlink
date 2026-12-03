@@ -10,6 +10,7 @@ from .base import Device
 from .mixins.logs import LogsMixin
 from ..const import _LOGGER
 from ..helpers import format_api_error
+from functools import partial
 
 class FeederProDevice(LogsMixin, Device):
     """Feeder Pro status and recent feeding records."""
@@ -56,7 +57,7 @@ class FeederProDevice(LogsMixin, Device):
             "footOutNum": self.portions,
             "deviceId": self.id,
         }
-        rdt = await self.account.request(api, pms, "POST")
+        rdt = await self.account.request(api, pms, "POST_GET")
         eno = rdt.get("returnCode", 0)
         if eno:
             err_msg = format_api_error(rdt)
@@ -66,6 +67,40 @@ class FeederProDevice(LogsMixin, Device):
         await self.update_device_detail()
         _LOGGER.info("Food out: %s", [rdt, pms])
         return rdt
+
+    async def set_child_lock(self, enable: bool, **kwargs) -> bool:
+        """Sets status LED enabled"""
+        api = "token/device/feederpro/keyLock/setting"
+        pms = {
+            "deviceId": self.id,
+            "lockStatus":  "true" if enable else "false"
+        }
+        rdt = await self.account.request(api, pms, "POST_GET")
+        eno = rdt.get("returnCode", 0)
+        if eno:
+            err_msg = format_api_error(rdt)
+            _LOGGER.error("Lock failed: %s", err_msg)
+            self._set_action_error(err_msg)
+            return False
+        await self.update_device_detail()
+        return self.child_lock
+
+    async def set_status_led_enabled(self, enable: bool, **kwargs) -> bool:
+        """Sets status LED enabled."""
+        api = "token/device/feederpro/light/indicator/setting"
+        pms = {
+            "deviceId": self.id,
+            "status":  "00" if enable else "02"
+        }
+        rdt = await self.account.request(api, pms, "POST_GET")
+        eno = rdt.get("returnCode", 0)
+        if eno:
+            err_msg = format_api_error(rdt)
+            _LOGGER.error("Status LED failed: %s", err_msg)
+            self._set_action_error(err_msg)
+            return False
+        await self.update_device_detail()
+        return self.status_led_enabled
 
     @property
     def portions(self) -> int:
@@ -145,6 +180,23 @@ class FeederProDevice(LogsMixin, Device):
             if log.get(key) is not None and log[key] != ""
         ) or None
 
+    @property
+    def status_led_enabled(self) -> bool:
+        return self.detail['indicatorLightStatus'] == 'OPEN'
+
+    def state_attrs(self) -> dict:
+        """Return additional read-only device status."""
+        return {
+            "auto_fill_status": self.detail.get("autoFillStatus"),
+            "power_supply_status": self.detail.get("powerSupplyStatus"),
+            "key_lock_status": self.detail.get("keyLockStatus"),
+            "current_error_type": self.detail.get("currentErrorType"),
+        }
+
+    @property
+    def child_lock(self) -> bool:
+        return self.detail['keyLockStatus']
+
     def state_attrs(self) -> dict:
         """Return additional read-only device status."""
         return {
@@ -213,3 +265,22 @@ class FeederProDevice(LogsMixin, Device):
                 "step": 1,
             }
         }
+
+    @property
+    def hass_switch(self) -> dict:
+        """Return the device switches."""
+        switches = {
+            "status_led_enabled": {
+                "name": "Status LED enabled",
+                "icon": "mdi:led-outline",
+                "async_turn_on": partial(self.set_status_led_enabled, True),
+                "async_turn_off": partial(self.set_status_led_enabled, False),
+            },
+            "child_lock": {
+                "name": "Child lock",
+                "icon": "mdi:lock",
+                "async_turn_on": partial(self.set_child_lock, True),
+                "async_turn_off": partial(self.set_child_lock, False),
+            },
+        }
+        return switches
